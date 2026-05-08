@@ -40,6 +40,9 @@ jobs:
             type=sha,prefix=sha-
             type=raw,value=latest
 
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
@@ -48,6 +51,7 @@ jobs:
         with:
           context: .
           push: true
+          platforms: linux/amd64,linux/arm64
           tags: ${{ steps.meta.outputs.tags }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
@@ -61,13 +65,13 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v4
 
-      - name: Copy docker-compose.prod.yml to VM
+      - name: Copy files to VM
         uses: appleboy/scp-action@v0.1.7
         with:
           host: ${{ secrets.VM_HOST }}
           username: ${{ secrets.VM_USER }}
           key: ${{ secrets.VM_SSH_KEY }}
-          source: "docker-compose.prod.yml"
+          source: "docker-compose.prod.yml,nginx/"
           target: "/home/${{ secrets.VM_USER }}/webgis-ptpn"
 
       - name: Deploy via SSH
@@ -80,7 +84,7 @@ jobs:
             cd /home/${{ secrets.VM_USER }}/webgis-ptpn
 
             # Login ke GHCR
-            echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u ${{ github.actor }} --password-stdin
+            echo "${{ secrets.GHCR_TOKEN }}" | docker login ghcr.io -u ${{ secrets.VM_USER }} --password-stdin
 
             # Set image tag
             export APP_IMAGE=ghcr.io/${{ github.repository }}:latest
@@ -88,13 +92,16 @@ jobs:
             # Pull image terbaru
             docker compose -f docker-compose.prod.yml pull
 
-            # Jalankan container (zero-downtime)
+            # Jalankan container
             docker compose -f docker-compose.prod.yml up -d --remove-orphans
+
+            # Copy .env ke container
+            docker cp /home/${{ secrets.VM_USER }}/webgis-ptpn/.env webgis-ptpn-app:/var/www/.env
 
             # Jalankan migrate
             docker compose -f docker-compose.prod.yml exec -T app php artisan migrate --force
 
-            # Clear cache
+            # Clear & rebuild cache
             docker compose -f docker-compose.prod.yml exec -T app php artisan config:cache
             docker compose -f docker-compose.prod.yml exec -T app php artisan route:cache
             docker compose -f docker-compose.prod.yml exec -T app php artisan view:cache
